@@ -3,7 +3,7 @@ package gr.hua.dit.petCareAthens.core.security;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
-
+import java.nio.file.AccessDeniedException;
 import java.util.Optional;
 
 @Component
@@ -22,5 +22,10 @@ public final class CurrentUserProvider {
             ));
         }
         return Optional.empty();
+    }
+
+    public CurrentUser requireCurrentUser() throws AccessDeniedException {
+        return getCurrentUser()
+                .orElseThrow(() -> new AccessDeniedException("Unauthenticated"));
     }
 }
