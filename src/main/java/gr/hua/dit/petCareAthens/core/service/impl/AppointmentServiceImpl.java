@@ -1,11 +1,9 @@
 package gr.hua.dit.petCareAthens.core.service.impl;
 
-import gr.hua.dit.petCareAthens.core.model.Appointment;
-import gr.hua.dit.petCareAthens.core.model.AppointmentStatus;
-import gr.hua.dit.petCareAthens.core.model.Person;
-import gr.hua.dit.petCareAthens.core.model.PersonType;
+import gr.hua.dit.petCareAthens.core.model.*;
 import gr.hua.dit.petCareAthens.core.repository.AppointmentRepository;
 import gr.hua.dit.petCareAthens.core.repository.PersonRepository;
+import gr.hua.dit.petCareAthens.core.repository.PetRepository;
 import gr.hua.dit.petCareAthens.core.security.CurrentUser;
 import gr.hua.dit.petCareAthens.core.security.CurrentUserProvider;
 import gr.hua.dit.petCareAthens.core.service.AppointmentService;
@@ -19,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 
+import java.nio.file.AccessDeniedException;
 import java.time.Instant;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -34,28 +33,38 @@ public class AppointmentServiceImpl implements AppointmentService {
     private final AppointmentMapper appointmentMapper;
     private final AppointmentRepository appointmentRepository;
     private final PersonRepository personRepository;
+    private final PetRepository petRepository;
     private final CurrentUserProvider currentUserProvider;
     private final ApplicationEventPublisher events;
 
     public AppointmentServiceImpl(final AppointmentMapper appointmentMapper,
                                   final AppointmentRepository appointmentRepository,
                                   final PersonRepository personRepository,
+                                  final PetRepository petRepository,
                                   final CurrentUserProvider currentUserProvider,
                                   final ApplicationEventPublisher events){
         this.appointmentMapper = appointmentMapper;
         this.appointmentRepository = appointmentRepository;
         this.personRepository = personRepository;
+        this.petRepository = petRepository;
         this.currentUserProvider = currentUserProvider;
         this.events = events;
     }
 
+    private CurrentUser currentUser(){
+        try{
+            return this.currentUserProvider.requireCurrentUser();
+        }catch(AccessDeniedException e){
+            throw new SecurityException("Unauthenticated", e);
+        }
+    }
 
     @Override
     public Optional<AppointmentView> getAppointment(Long id) {
         if(id == null) throw new NullPointerException();
         if(id <= 0) throw  new IllegalArgumentException();
 
-        final CurrentUser currentUser = this.currentUserProvider.requireCurrentUser();
+        final CurrentUser currentUser = currentUser();
         final Appointment appointment = this.appointmentRepository.findById(id).orElse(null);
         if(appointment == null) return Optional.empty();
 
@@ -77,7 +86,7 @@ public class AppointmentServiceImpl implements AppointmentService {
 
     @Override
     public List<AppointmentView> getAppointments() {
-        final CurrentUser currentUser = this.currentUserProvider.requireCurrentUser();
+        final CurrentUser currentUser = currentUser();
         final List<Appointment> appointmentList;
         if(currentUser.type() == PersonType.VET){
             appointmentList = this.appointmentRepository.findAllByVetId(currentUser.id());
@@ -96,10 +105,10 @@ public class AppointmentServiceImpl implements AppointmentService {
 
         final long ownerId = openAppointmentRequest.ownerId();
         final long vetId = openAppointmentRequest.vetId();
+        final long petId = openAppointmentRequest.petId();
         final String reasonForAppointment = openAppointmentRequest.reasonForAppointment();
-        //final String ownerContent = openTicketRequest.ownerContent();
 
-        final CurrentUser currentUser = this.currentUserProvider.requireCurrentUser();
+        final CurrentUser currentUser = currentUser();
         if(currentUser.type() != PersonType.OWNER){
             throw new SecurityException("owner type required");
         }
@@ -111,6 +120,8 @@ public class AppointmentServiceImpl implements AppointmentService {
                 .orElseThrow(() -> new IllegalArgumentException("owner not found"));
         final Person vet = this.personRepository.findById(vetId)
                 .orElseThrow(() -> new IllegalArgumentException("vet not found"));
+        final Pet pet = this.petRepository.findByIdAndOwner_id(petId, ownerId)
+                .orElseThrow(() -> new IllegalArgumentException("pet not found"));
 
         if(owner.getPersonType() != PersonType.OWNER){
             throw new IllegalArgumentException("ownerId must refer to an owner");
@@ -118,14 +129,17 @@ public class AppointmentServiceImpl implements AppointmentService {
         if(vet.getPersonType() != PersonType.VET){
             throw new IllegalArgumentException("vetId must refer to a vet");
         }
+        if(pet.getOwner().getPersonType() != PersonType.OWNER){
+            throw new IllegalArgumentException("pet's ownerId must refer to an owner");
+        }
 
-        if(this.appointmentRepository.existsByOwnerIdAndVetIdAndPetIdAndStatusIn(ownerId, vetId, ACTIVE)){ //petId missing not done yet
-            throw new Exception("owner already has an active appointment with this vet for this pet"); //appointmentconflictexception not implemented yet
+        if(this.appointmentRepository.existsByOwnerIdAndVetIdAndPetIdAndStatusIn(ownerId, vetId, petId, ACTIVE)){
+            throw new AppointmentConflictException("owner already has an active appointment with this vet for this pet");
         }
 
         final long activeCount = this.appointmentRepository.countByOwnerIdAndStatusIn(ownerId, ACTIVE);
         if(activeCount >= 5){
-            throw new Exception("owner has reached the limit of 5 active appointments"); //appointmentconflictexception not implemented yet
+            throw new AppointmentConflictException("owner has reached the limit of 5 active appointments");
         }
 
         Appointment appointment = new Appointment();
@@ -157,7 +171,7 @@ public class AppointmentServiceImpl implements AppointmentService {
 
         final Appointment appointment = assignedAppointment(appointmentId);
 
-        if(appointment.getStatus() != AppointmentStatus.QUEUED) throw new Exception("only QUEUED appointments can be started") //AppointmentConlfictException not implemented yet/ might not implement
+        if(appointment.getStatus() != AppointmentStatus.QUEUED) throw new AppointmentConflictException("only QUEUED appointments can be started");
 
         appointment.setStatus(AppointmentStatus.SCHEDULED);
         //appointment.setInProgressAt(Instant.now()); //not implemented yet
@@ -167,10 +181,28 @@ public class AppointmentServiceImpl implements AppointmentService {
         return  appointmentView;
     }
 
-    //Appointment assignedAppointment not implemented yet
+
     @Override
     public AppointmentView completeAppointment(CompleteAppointmentRequest completeAppointmentRequest) {
-        return null;
+        if(completeAppointmentRequest == null) throw new NullPointerException();
+
+        final long appointmentId = completeAppointmentRequest.id();
+        final String vetNotes = completeAppointmentRequest.vetNotes();
+        final Appointment appointment = assignedAppointment(appointmentId);
+        if(appointment.getStatus() != AppointmentStatus.SCHEDULED){
+            throw new AppointmentConflictException("only SCHEDULED appointments can be completed");
+        }
+
+        appointment.setStatus(AppointmentStatus.COMPLETED);
+        appointment.setVetNotes(vetNotes);
+        appointment.setCompletedAt(Instant.now());
+
+        final Appointment savedAppointment = this.appointmentRepository.save(appointment);
+        final AppointmentView appointmentView = this.appointmentMapper.convertAppointmentToAppointmentView(savedAppointment);
+
+        //notify not implemented yet
+
+        return appointmentView;
     }
 
     private Appointment assignedAppointment(long appointmentId){
@@ -179,7 +211,7 @@ public class AppointmentServiceImpl implements AppointmentService {
         final long vetId = appointment.getVet().getId();
 
 
-        final CurrentUser currentUser = this.currentUserProvider.requireCurrentUser();
+        final CurrentUser currentUser = currentUser();
         if(currentUser.type() != PersonType.VET){
             throw new SecurityException("vet type required");
         }

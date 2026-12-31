@@ -68,6 +68,14 @@ public class Appointment {
     @Column(name = "completed_at")
     private Instant completedAt;
 
+    @Column(name = "reminded_at")
+    private Instant remindedAt;
+
+    private Instant getRemindedAt(){return remindedAt;}
+
+    public void markReminded(Instant when){
+        this.remindedAt = when;
+    }
 
     public Appointment(){
 
@@ -168,17 +176,7 @@ public class Appointment {
 
     @Override
     public String toString(){
-        final StringBuffer sb = new StringBuffer("Appointment: ");
-        sb.append("id = ").append(id);
-        sb.append(", Owner = ").append(owner);
-        sb.append(", vet = ").append(vet);
-        sb.append(", pet = ").append(pet);
-        sb.append(", date = ").append(date);
-        sb.append(", reasonForAppointment = ").append(reasonForAppointment);
-        sb.append(", vetNotes = ").append(vetNotes);
-        sb.append(", queuedAt = ").append(queuedAt);
-        sb.append(", completedAt = ").append(completedAt);
-        return sb.toString();
+        return "Appointment[id = "+id+"]";
     }
 
 }
