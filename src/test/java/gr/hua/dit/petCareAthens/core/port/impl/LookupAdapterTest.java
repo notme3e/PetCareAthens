@@ -30,4 +30,11 @@ class LookupAdapterTest {
                 lookupAdapter.isAuthorizedVeterinarian(null)
         );
     }
+
+    @Test
+    void shouldReturnFalseForBlankPersonId() {
+        assertFalse(
+                lookupAdapter.isAuthorizedVeterinarian("")
+        );
+    }
 }
